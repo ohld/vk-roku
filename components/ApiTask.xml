@@ -4,23 +4,26 @@
     <field id="url" type="string" />
     <field id="tag" type="string" />
     <field id="params" type="assocarray" />
+    <field id="post" type="boolean" value="false" />
     <field id="result" type="assocarray" />
   </interface>
   <script type="text/brightscript"><![CDATA[
     sub init()
-      m.top.functionName = "run"
+      m.top.functionName = "runRequest"
     end sub
-    sub run()
+    sub runRequest()
       url = m.top.url
-      sep = "?"
+      query = ""
+      sep = ""
       p = m.top.params
       esc = CreateObject("roUrlTransfer")
       if p <> invalid then
         for each k in p
-          url = url + sep + k + "=" + esc.Escape(p[k].toStr())
+          query = query + sep + k + "=" + esc.Escape(p[k].toStr())
           sep = "&"
         end for
       end if
+      if not m.top.post and query <> "" then url = url + "?" + query
       ' VK API sometimes stalls for 30+ s while a normal page takes ~2 s: give each attempt 7 s, up to 3 attempts
       data = invalid
       for attempt = 1 to 3
@@ -31,9 +34,17 @@
         ut.SetUrl(url)
         port = CreateObject("roMessagePort")
         ut.SetMessagePort(port)
-        if ut.AsyncGetToString() then
+        if m.top.post then
+          ut.AddHeader("Content-Type", "application/x-www-form-urlencoded")
+          started = ut.AsyncPostFromString(query)
+        else
+          started = ut.AsyncGetToString()
+        end if
+        if started then
           msg = wait(7000, port)
-          if type(msg) = "roUrlEvent" and msg.GetResponseCode() = 200 then data = ParseJson(msg.GetString())
+          if type(msg) = "roUrlEvent" then
+            if msg.GetResponseCode() = 200 or m.top.post then data = ParseJson(msg.GetString())
+          end if
           if msg = invalid then ut.AsyncCancel()
         end if
         if data <> invalid then exit for

@@ -72,7 +72,33 @@
     <Timer id="osdTimer" duration="4" />
     <Timer id="seekTimer" duration="0.6" />
     <Timer id="holdTimer" duration="0.3" repeat="true" />
+    <Group id="login" visible="false">
+      <Rectangle width="1920" height="1080" color="0x0A0A0AFF" />
+      <Label text="Вход ВКонтакте" translation="[160,100]" width="1600" horizAlign="center">
+        <Font role="font" uri="font:SystemFontFile" size="42" />
+      </Label>
+      <Label text="Отсканируйте QR телефоном и подтвердите вход ВКонтакте" translation="[160,180]" width="1600" horizAlign="center">
+        <Font role="font" uri="font:SystemFontFile" size="30" />
+      </Label>
+      <Group id="loginQr" translation="[714,270]" />
+      <Group id="loginCode" visible="false">
+        <Label text="Введите код подтверждения от ВК" translation="[500,310]" width="920" horizAlign="center">
+          <Font role="font" uri="font:SystemFontFile" size="30" />
+        </Label>
+        <Label id="loginDigits" translation="[700,390]" width="520" horizAlign="center">
+          <Font role="font" uri="font:SystemFontFile" size="42" />
+        </Label>
+        <MarkupGrid id="loginKb" translation="[690,490]" itemComponentName="KeyItem" numColumns="6" numRows="2"
+          itemSize="[85,64]" itemSpacing="[6,6]" drawFocusFeedback="false" vertFocusAnimationStyle="floatingFocus" />
+      </Group>
+      <Label id="loginHint" translation="[160,830]" width="1600" wrap="true" horizAlign="center" color="0xB8BBC0FF">
+        <Font role="font" uri="font:SystemFontFile" size="26" />
+      </Label>
+    </Group>
+    <Timer id="loginTimer" duration="3" />
   </children>
   <script type="text/brightscript" uri="Config.brs" />
   <script type="text/brightscript" uri="MainScene.brs" />
+  <script type="text/brightscript" uri="Auth.brs" />
+  <script type="text/brightscript" uri="QrCode.brs" />
 </component>

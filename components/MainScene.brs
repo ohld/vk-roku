@@ -53,9 +53,8 @@ sub init()
     m.tab = 0
     toTabs()            ' keys work while the first page loads
     m.autoGrid = true   ' ...then focus drops into the grid unless the user already moved
-    resetSections()
-    loadHistory()   ' ready before the search tab is opened
-    openTab(0)
+    initLogin()
+    if m.token = "" then showLogin() else loadApp()
 end sub
 
 ' 2 rows of placeholder cards with the VideoItem geometry
@@ -89,9 +88,7 @@ sub onTokens()
         m.reg.Write("stoken", t.stoken)
     end if
     m.reg.Flush()
-    resetSections()
-    loadHistory()   ' ready before the search tab is opened
-    openTab(0)
+    if m.token = "" then showLogin() else loadApp()
 end sub
 
 sub paintTabs()
@@ -390,6 +387,22 @@ end sub
 
 sub onResult(e)
     r = e.getData()
+    if m.logging then return
+    if r.data.error <> invalid then
+        if type(r.data.error) = "roAssociativeArray" then
+            if r.data.error.error_code = 5 then
+                used = e.getRoSGNode().params.access_token
+                if r.tag = "search" and used = m.stoken then
+                    m.stoken = ""
+                    m.reg.Delete("stoken")
+                    m.reg.Flush()
+                else if used = m.token then
+                    showLogin()
+                    return
+                end if
+            end if
+        end if
+    end if
     if r.tag = "hash" or r.tag = "stok" or r.tag = "oklogin" or r.tag = "oklog" then
         onStats(r)
         return
@@ -397,10 +410,10 @@ sub onResult(e)
         if e.getRoSGNode().isSameNode(m.watchedTask) then onWatched(r.data)
         return
     else if r.tag = "sugg" then
-        if e.getRoSGNode().isSameNode(m.sugTask) and m.q.trim() <> "" then showList(r.data, false)
+        if m.sugTask <> invalid and e.getRoSGNode().isSameNode(m.sugTask) and m.q.trim() <> "" then showList(r.data, false)
         return
     else if r.tag = "hist" then
-        if m.q.trim() = "" then showList(r.data, true)
+        if m.hist <> invalid and e.getRoSGNode().isSameNode(m.hist) and m.q.trim() = "" then showList(r.data, true)
         return
     else if r.tag = "histadd" then
         loadHistory()   ' VK has moved the query to the top of its list
@@ -412,6 +425,7 @@ sub onResult(e)
         return
     end if
     ' only the latest search counts
+    if m.task = invalid then return
     if not e.getRoSGNode().isSameNode(m.task) then return
     m.searching = false
     setLoading(m.sskel, false)
@@ -424,7 +438,7 @@ sub onResult(e)
     if q <> m.q.trim() then return
     d = r.data
     if r.tag = "search" and d.error <> invalid then
-        if d.error.error_code = 9 or d.error.error_code = 6 then
+        if d.error.error_code = 9 or d.error.error_code = 6 or d.error.error_code = 5 then
             m.searching = true
             setLoading(m.sskel, true)
             m.task = call("catalog.getVideoSearch", {q: q, need_blocks: 1}, "searchFallback")
@@ -705,7 +719,11 @@ sub runSearch()
     m.srows.content = invalid
     m.shint.text = ""
     setLoading(m.sskel, true)
-    m.task = call("video.search", {q: q, count: 60, adult: 0, sort: 2}, "search")
+    if m.stoken = "" then
+        m.task = call("catalog.getVideoSearch", {q: q, need_blocks: 1}, "searchFallback")
+    else
+        m.task = call("video.search", {q: q, count: 60, adult: 0, sort: 2}, "search")
+    end if
 end sub
 
 ' The query goes to VK search history only once the user commits to the results
@@ -917,6 +935,7 @@ sub closeVideo()
 end sub
 
 function onKeyEvent(key as string, press as boolean) as boolean
+    if m.logging then return loginKey(key, press)
     if m.video.visible then return playerKey(key, press)
     if not press then return false
     if m.tab = 2 and (key.left(4) = "Lit_" or key = "backspace") then   ' typing from the Roku mobile app keyboard (incl. phone dictation)

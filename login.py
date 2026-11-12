@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Get both VK tokens and push them to the TV.
+"""Optional PC-side dev fallback; normal login is now on the TV by QR.
+Get both VK tokens and push them to the TV.
   python3 login.py <TV IP>
 1. Official VK Android token (For you / Trending) via QR login: open the printed link on a phone
    logged into VK and confirm; if VK asks, type the code it sends.
@@ -33,7 +34,9 @@ def official():
         if d.get("status") == 5 and not asked:   # VK wants a confirmation code
             asked = True
             code = input("   Код подтверждения от ВК: ").strip()
-            print("  ", api("auth.validateAuthCode", access_token=anon, auth_hash=r["auth_hash"], validation_code=code))
+            result = api("auth.validateAuthCode", access_token=anon, auth_hash=r["auth_hash"], validation_code=code)
+            if result.get("error"):
+                print("   Код не принят ВКонтакте")
     sys.exit("QR-вход не подтверждён")
 
 
