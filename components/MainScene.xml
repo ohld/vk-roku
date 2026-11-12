@@ -45,7 +45,7 @@
         drawFocusFeedback="false" />
       <Group id="sskel" translation="[656,144]" visible="false" />
       <Label id="shint" translation="[656,560]" width="1232" horizAlign="center" color="0x6F7378FF"
-        text="Наберите запрос — результаты появятся здесь">
+        text="Наберите запрос и нажмите «Найти» или →">
         <Font role="font" uri="font:SystemFontFile" size="26" />
       </Label>
     </Group>

@@ -3,6 +3,8 @@
 ' because VK video URLs are bound to the IP that called the API. Empty relay = direct connections.
 sub init()
     m.reg = CreateObject("roRegistrySection", "vk")
+    m.resumes = ParseJson(m.reg.Read("resume"))
+    if type(m.resumes) <> "roArray" then m.resumes = []
     m.token = m.reg.Read("token")      ' official VK Android token: catalog For you / Trending
     m.stoken = m.reg.Read("stoken")    ' Kate Mobile token: video.search returns playable files
     m.relay = relayDefault()
@@ -30,7 +32,9 @@ sub init()
     m.recent = m.top.findNode("recent")
     m.recent.observeField("itemSelected", "onRecent")
     m.kb.observeField("itemSelected", "onKey")
-    m.searchTimer.observeField("fire", "runSearch")
+    m.searchTimer.observeField("fire", "loadSuggestions")
+    m.searching = false
+    m.pendingSearch = ""
     m.q = ""
     m.lang = "ru"
     fillKb()
@@ -163,6 +167,7 @@ end sub
 ' Watched time (VK "viewed_duration") is counted only by the player stats service on OK.ru: log in there with a
 ' VK stats token, then report watched ranges ("wr" items) every 30 s and on pause/seek/exit. Verified 2026-11-01.
 sub viewStart()
+    m.resumeReady = false
     m.ranges = []
     m.segStart = -1
     m.okKey = invalid
@@ -218,6 +223,7 @@ end sub
 sub segEnd()
     if m.segStart < 0 then return
     e = Int(m.video.position)
+    storeResume(e)
     if e > m.segStart then m.ranges.push(m.segStart.toStr() + "-" + e.toStr())
     m.segStart = -1
     flushRanges()   ' queued until the OK.ru login lands
@@ -226,6 +232,42 @@ end sub
 sub viewEnd()
     segEnd()
 end sub
+
+' One compact, oldest-first list leaves room in the registry for both tokens.
+sub storeResume(p)
+    key = m.cur.owner_id.toStr() + "_" + m.cur.id.toStr()
+    d = m.cur.duration
+    if d = invalid or d = 0 then d = m.video.duration
+    if p < 30 or (d > 0 and d - p <= 60) then p = 0
+    saved = []
+    for each entry in m.resumes
+        if entry[0] <> key then saved.push(entry)
+    end for
+    if p > 0 then saved.push([key, Int(p)])
+    while saved.count() > 100
+        saved.shift()
+    end while
+    m.resumes = saved
+    m.reg.Write("resume", FormatJson(saved))
+    m.reg.Flush()
+end sub
+
+function resumeAt() as integer
+    key = m.cur.owner_id.toStr() + "_" + m.cur.id.toStr()
+    for each entry in m.resumes
+        if entry[0] = key then
+            p = entry[1]
+            d = m.cur.duration
+            if d = invalid then d = 0
+            if p < 30 or (d > 0 and d - p <= 60) then
+                storeResume(0)
+                return 0
+            end if
+            return p - 5
+        end if
+    end for
+    return 0
+end function
 
 ' Both catalog tabs load in parallel from startup. Each section shows its first page (~4-7 videos) at once,
 ' then keeps paging in the background up to 36 videos, and loads further pages when the user nears the end.
@@ -363,7 +405,7 @@ sub onResult(e)
     else if r.tag = "histadd" then
         loadHistory()   ' VK has moved the query to the top of its list
         return
-    else if r.tag <> "search" then
+    else if r.tag <> "search" and r.tag <> "searchFallback" then
         i = r.tag.right(1).toInt()
         ' drop pages of a section that was reset (new tokens) meanwhile
         if m.sec[i].task <> invalid and e.getRoSGNode().isSameNode(m.sec[i].task) then onSection(i, r.data)
@@ -371,17 +413,46 @@ sub onResult(e)
     end if
     ' only the latest search counts
     if not e.getRoSGNode().isSameNode(m.task) then return
+    m.searching = false
     setLoading(m.sskel, false)
+    if m.pendingSearch <> "" then
+        m.pendingSearch = ""
+        runSearch()
+        return
+    end if
+    q = m.task.params.q
+    if q <> m.q.trim() then return
     d = r.data
+    if r.tag = "search" and d.error <> invalid then
+        if d.error.error_code = 9 or d.error.error_code = 6 then
+            m.searching = true
+            setLoading(m.sskel, true)
+            m.task = call("catalog.getVideoSearch", {q: q, need_blocks: 1}, "searchFallback")
+            return
+        end if
+    end if
     if d.error <> invalid then
-        m.shint.text = d.error.error_msg
+        if r.tag = "searchFallback" then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут" else m.shint.text = d.error.error_msg
         return
     end if
     vids = []
-    if d.response <> invalid then vids = playable(d.response.items)
+    if d.response <> invalid then
+        if r.tag = "searchFallback" then vids = playable(d.response.videos)
+        if vids.count() = 0 then vids = playable(d.response.items)
+    end if
     m.srows.content = cards(vids, 2)
+    if vids.count() > 0 or r.tag = "search" then m.shown = q
     m.shint.text = ""
     if vids.count() = 0 then m.shint.text = "Ничего не найдено"
+    if r.tag = "searchFallback" then
+        m.recorded = q   ' the fallback has already added this query to VK history
+        if vids.count() = 0 then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут"
+    end if
+    if vids.count() > 0 and m.tab = 2 and not m.video.visible and not m.inTabs then
+        m.inTabs = false
+        paintTabs()
+        m.srows.setFocus(true)
+    end if
 end sub
 
 ' rows of perRow cards; each card node carries its VK video object in field "v"
@@ -408,7 +479,7 @@ function playable(vids)
     out = []
     if vids = invalid then return out
     for each v in vids
-        if v <> invalid and v.files <> invalid and (v.files.mp4_1080 <> invalid or v.files.mp4_720 <> invalid) then out.push(v)
+        if v <> invalid and v.files <> invalid and (v.files.mp4_1080 <> invalid or v.files.mp4_720 <> invalid or v.files.hls <> invalid) then out.push(v)
     end for
     return out
 end function
@@ -499,9 +570,9 @@ function clean(t) as string
 end function
 
 ' ---------- search ----------
-' Roku keyboards have no Cyrillic, so the search tab has its own grid keyboard; results refresh 0.8 s after typing
+' Roku keyboards have no Cyrillic; typing fetches suggestions, full search needs an explicit submit.
 sub fillKb()
-    ' one layout key cycles RU -> EN -> digits -> RU (RU then fills exactly 6 rows)
+    ' one layout key cycles RU -> EN -> digits -> RU
     if m.lang = "en" then
         keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")
         keys.append(["Пробел", "Стереть", "123"])
@@ -512,12 +583,13 @@ sub fillKb()
         keys = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ".split("")
         keys.append(["Пробел", "Стереть", "ABC"])
     end if
+    keys.push("Найти")
     c = CreateObject("roSGNode", "ContentNode")
     for each k in keys
         c.createChild("ContentNode").title = k
     end for
     m.kb.content = c
-    ' history list starts under the last key row (RU 6 rows, EN 7) and fills the space down to y=1020
+    ' history list starts under the last key row and fills the space down to y=1020
     rows = Int((keys.count() + 5) / 6)
     y = 224 + rows * 70 + 24
     m.top.findNode("recentHdr").translation = [32, y]
@@ -527,11 +599,15 @@ end sub
 
 sub onKey()
     k = m.kb.content.getChild(m.kb.itemSelected).title
+    if k = "Найти" then
+        focusResults()
+        return
+    end if
     langs = {"ABC": "en", "АБВ": "ru", "123": "num"}
     if langs.doesExist(k) then
         m.lang = langs[k]
         fillKb()
-        m.kb.jumpToItem = m.kb.content.getChildCount() - 1
+        m.kb.jumpToItem = m.kb.content.getChildCount() - 2
         return
     else if k = "Стереть" then
         if m.q.len() > 0 then m.q = m.q.left(m.q.len() - 1)
@@ -546,9 +622,19 @@ end sub
 
 sub typed()
     setQuery(m.q)
+    m.pendingSearch = ""
+    m.shown = invalid
+    m.sugTask = invalid
+    m.srows.content = invalid
+    setLoading(m.sskel, false)
+    m.shint.text = "Нажмите «Найти» или → для поиска"
     m.searchTimer.control = "stop"
-    m.searchTimer.control = "start"
-    loadSuggestions()
+    if m.q.trim() = "" then
+        runSearch()
+        loadSuggestions()
+    else
+        m.searchTimer.control = "start"
+    end if
 end sub
 
 ' Under the keyboard: VK search history while the query is empty, VK autocomplete once something is typed.
@@ -594,27 +680,35 @@ end sub
 
 sub onRecent()
     setQuery(m.recent.content.getChild(m.recent.itemSelected).title)
-    m.searchTimer.control = "stop"
+    typed()
     runSearch()
 end sub
 
 sub runSearch()
+    m.searchTimer.control = "stop"
     q = m.q.trim()
     if q = "" then   ' erased: back to the empty state
-        m.task = invalid
         m.shown = invalid
         m.srows.content = invalid
         setLoading(m.sskel, false)
-        m.shint.text = "Наберите запрос — результаты появятся здесь"
+        m.shint.text = "Наберите запрос и нажмите «Найти» или →"
         return
     end if
+    if m.searching then
+        if m.task.params.q <> q then m.pendingSearch = q else m.pendingSearch = ""
+        m.shint.text = ""
+        setLoading(m.sskel, true)
+        return
+    end if
+    if m.shown = q then return
+    m.searching = true
+    m.srows.content = invalid
     m.shint.text = ""
-    if m.srows.content = invalid then setLoading(m.sskel, true)   ' later queries keep old results until new ones land
+    setLoading(m.sskel, true)
     m.task = call("video.search", {q: q, count: 60, adult: 0, sort: 2}, "search")
-    m.shown = q
 end sub
 
-' Search runs live while typing, so the query goes to VK search history only once the user commits to it
+' The query goes to VK search history only once the user commits to the results
 ' (moves into the results or plays one). The official-token call records it; its results have no files.
 sub recordQuery()
     if m.shown = invalid or m.shown = m.recorded then return
@@ -635,7 +729,7 @@ sub onPick(e)
     sel = m.list.rowItemSelected
     m.cur = m.list.content.getChild(sel[0]).getChild(sel[1]).v
     viewStart()
-    play(firstQuality(), 0)
+    play(firstQuality(), resumeAt())
 end sub
 
 '  HLS starts in ~1 segment over one kept-alive connection; progressive mp4 makes Roku open ~6 sequential
@@ -643,7 +737,8 @@ end sub
 function firstQuality() as string
     if m.relay <> "" and m.cur.files.hls <> invalid then return "hls"   ' relay answers with the 1080p media playlist (Roku stalls on VK masters)
     if m.cur.files.mp4_1080 <> invalid then return "mp4_1080"
-    return "mp4_720"
+    if m.cur.files.mp4_720 <> invalid then return "mp4_720"
+    return "hls"
 end function
 
 sub play(k, startAt)
@@ -653,11 +748,11 @@ sub play(k, startAt)
     m.prev = ""
     c = CreateObject("roSGNode", "ContentNode")
     c.url = m.relay + m.cur.files[k]
-    if k = "hls" then c.url = m.relay + "h/" + m.cur.files.hls.mid(8)   ' /KEY/h/host/path: relative segment URIs resolve under it
+    if k = "hls" and m.relay <> "" then c.url = m.relay + "h/" + m.cur.files.hls.mid(8)   ' /KEY/h/host/path: relative segment URIs resolve under it
     c.streamFormat = "mp4"
     if k = "hls" then c.streamFormat = "hls"
     c.title = m.cur.title
-    c.bookmarkPosition = startAt
+    c.playStart = startAt
     segEnd()
     m.video.control = "stop"
     m.video.content = c
@@ -774,6 +869,7 @@ end function
 sub onVideoState()
     st = m.video.state
     if st = "playing" then
+        m.resumeReady = true
         if m.segStart < 0 then m.segStart = Int(m.video.position)
     else
         segEnd()
@@ -786,7 +882,7 @@ sub onVideoState()
             return
         end if
     else if st = "error" then
-        if m.quality = "hls" then
+        if m.quality = "hls" and (m.cur.files.mp4_1080 <> invalid or m.cur.files.mp4_720 <> invalid) then
             m.cur.files.delete("hls")
             play(firstQuality(), m.video.position)   ' HLS failed: progressive mp4, still >= 720p
             return
@@ -799,6 +895,8 @@ sub onVideoState()
         m.top.findNode("osdTitle").text = "Не удалось воспроизвести видео"
         showOsd()
     else if st = "finished" and m.prev <> "" then   ' a "finished" right after a fallback restart is the old stream ending
+        storeResume(0)
+        m.resumeReady = false
         closeVideo()
     end if
     m.prev = st
@@ -806,7 +904,9 @@ sub onVideoState()
 end sub
 
 sub closeVideo()
+    if m.segStart < 0 and m.resumeReady then storeResume(Int(m.video.position))
     viewEnd()
+    m.resumeReady = false
     m.video.control = "stop"
     m.video.visible = false
     m.osd.visible = false
@@ -849,7 +949,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
             toTabs()
         else if key = "down" and m.recent.visible then
             m.recent.setFocus(true)
-        else if key = "right" and m.srows.content <> invalid then
+        else if key = "right" then
             focusResults()
         end if
         return true
@@ -857,7 +957,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
     if m.recent.hasFocus() then
         if key = "up" or key = "back" then
             m.kb.setFocus(true)
-        else if key = "right" and m.srows.content <> invalid then
+        else if key = "right" then
             focusResults()
         end if
         return true
@@ -878,6 +978,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
 end function
 
 sub focusResults()
-    m.srows.setFocus(true)
-    recordQuery()
+    runSearch()
+    if m.srows.content <> invalid and m.srows.content.getChildCount() > 0 then
+        m.srows.setFocus(true)
+        recordQuery()
+    end if
 end sub
