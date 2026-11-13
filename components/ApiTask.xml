@@ -5,6 +5,7 @@
     <field id="tag" type="string" />
     <field id="params" type="assocarray" />
     <field id="post" type="boolean" value="false" />
+    <field id="headers" type="assocarray" />
     <field id="result" type="assocarray" />
   </interface>
   <script type="text/brightscript"><![CDATA[
@@ -32,6 +33,11 @@
         ut.InitClientCertificates()
         ut.RetainBodyOnError(true)
         ut.SetUrl(url)
+        if m.top.headers <> invalid then
+          for each name in m.top.headers
+            ut.AddHeader(name, m.top.headers[name])
+          end for
+        end if
         port = CreateObject("roMessagePort")
         ut.SetMessagePort(port)
         if m.top.post then

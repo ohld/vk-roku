@@ -3,10 +3,14 @@
 ' because VK video URLs are bound to the IP that called the API. Empty relay = direct connections.
 sub init()
     m.reg = CreateObject("roRegistrySection", "vk")
-    m.resumes = ParseJson(m.reg.Read("resume"))
+    m.resumes = []
+    saved = m.reg.Read("resume")
+    if saved <> "" then m.resumes = ParseJson(saved)
     if type(m.resumes) <> "roArray" then m.resumes = []
     m.token = m.reg.Read("token")      ' official VK Android token: catalog For you / Trending
-    m.stoken = m.reg.Read("stoken")    ' Kate Mobile token: video.search returns playable files
+    m.stoken = m.reg.Read("stoken")    ' legacy launch-token support
+    m.webToken = m.reg.Read("web_token")
+    m.webExpires = m.reg.Read("web_expired_at").toInt()
     m.relay = relayDefault()
     m.sections = ["PUldVA8AR0RzSVNUQUYOCCIYS1oXDUlcdxY", "PUldVA8AR0RzSVNURVsbEyoKGylBRg4IIhhLWhcNSVx3Fg"]
     m.rows = m.top.findNode("rows")
@@ -139,13 +143,33 @@ end sub
 function call(method, params, tag)
     t = CreateObject("roSGNode", "ApiTask")
     params.v = "5.199"
-    if tag = "search" then params.access_token = m.stoken else params.access_token = m.token
+    params.access_token = m.token
     t.url = m.relay + "https://api.vk.com/method/" + method
     t.params = params
     t.tag = tag
     t.observeField("result", "onResult")
     t.control = "run"
     return t
+end function
+
+function webCall(url, params, tag)
+    t = CreateObject("roSGNode", "ApiTask")
+    t.url = m.relay + url
+    t.params = params
+    t.post = true
+    t.headers = {Origin: "https://vkvideo.ru", Referer: "https://vkvideo.ru/"}
+    t.tag = tag
+    t.observeField("result", "onResult")
+    t.control = "run"
+    return t
+end function
+
+function fetchWebToken()
+    return webCall("https://login.vk.ru/?act=get_anonym_token", {client_id: "52461373", client_secret: "o557NLIkAErNhakXrQ7A", scopes: "video_anonymous", isApiOauthAnonymEnabled: "false", version: "1", app_id: "6287487"}, "searchToken")
+end function
+
+function searchWeb(q)
+    return webCall("https://api.vkvideo.ru/method/catalog.getVideoSearchWeb2?v=5.289&client_id=52461373", {screen_ref: "search_video_service", input_method: "keyboard", q: q, access_token: m.webToken}, "search")
 end function
 
 ' VK calls whose answer we don't need (view telemetry)
@@ -392,11 +416,7 @@ sub onResult(e)
         if type(r.data.error) = "roAssociativeArray" then
             if r.data.error.error_code = 5 then
                 used = e.getRoSGNode().params.access_token
-                if r.tag = "search" and used = m.stoken then
-                    m.stoken = ""
-                    m.reg.Delete("stoken")
-                    m.reg.Flush()
-                else if used = m.token then
+                if r.tag <> "search" and r.tag <> "searchToken" and used = m.token then
                     showLogin()
                     return
                 end if
@@ -418,7 +438,7 @@ sub onResult(e)
     else if r.tag = "histadd" then
         loadHistory()   ' VK has moved the query to the top of its list
         return
-    else if r.tag <> "search" and r.tag <> "searchFallback" then
+    else if r.tag <> "search" and r.tag <> "searchToken" then
         i = r.tag.right(1).toInt()
         ' drop pages of a section that was reset (new tokens) meanwhile
         if m.sec[i].task <> invalid and e.getRoSGNode().isSameNode(m.sec[i].task) then onSection(i, r.data)
@@ -434,34 +454,61 @@ sub onResult(e)
         runSearch()
         return
     end if
-    q = m.task.params.q
+    q = m.searchQuery
     if q <> m.q.trim() then return
     d = r.data
-    if r.tag = "search" and d.error <> invalid then
-        if d.error.error_code = 9 or d.error.error_code = 6 or d.error.error_code = 5 then
-            m.searching = true
-            setLoading(m.sskel, true)
-            m.task = call("catalog.getVideoSearch", {q: q, need_blocks: 1}, "searchFallback")
+    if d.error <> invalid then
+        if r.tag = "search" and d.error.error_code = 5 then
+            m.webToken = ""
+            m.webExpires = 0
+            m.reg.Delete("web_token")
+            m.reg.Delete("web_expired_at")
+            m.reg.Flush()
+            if not m.webRetried then
+                m.webRetried = true
+                m.searching = true
+                setLoading(m.sskel, true)
+                m.task = fetchWebToken()
+                return
+            end if
+        end if
+        if d.error.error_code = 9 or d.error.error_code = 6 then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут" else m.shint.text = d.error.error_msg
+        return
+    end if
+    if r.tag = "searchToken" then
+        tokenData = d.data
+        if tokenData = invalid then tokenData = {}
+        if tokenData.access_token = invalid or tokenData.expired_at = invalid then
+            m.shint.text = "Не удалось получить токен поиска, попробуйте ещё раз"
             return
         end if
-    end if
-    if d.error <> invalid then
-        if r.tag = "searchFallback" then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут" else m.shint.text = d.error.error_msg
+        m.webToken = tokenData.access_token
+        m.webExpires = tokenData.expired_at.toStr().toInt()
+        if m.webToken = "" or m.webExpires <= CreateObject("roDateTime").AsSeconds() then
+            m.shint.text = "Не удалось получить токен поиска, попробуйте ещё раз"
+            return
+        end if
+        m.reg.Write("web_token", m.webToken)
+        m.reg.Write("web_expired_at", m.webExpires.toStr())
+        m.reg.Flush()
+        m.searching = true
+        setLoading(m.sskel, true)
+        m.task = searchWeb(q)
         return
     end if
     vids = []
     if d.response <> invalid then
-        if r.tag = "searchFallback" then vids = playable(d.response.videos)
-        if vids.count() = 0 then vids = playable(d.response.items)
+        if d.response.catalog_videos <> invalid then
+            for each entry in d.response.catalog_videos
+                if entry.video <> invalid then vids.push(entry.video)
+            end for
+        end if
     end if
+    vids = playable(vids)
     m.srows.content = cards(vids, 2)
-    if vids.count() > 0 or r.tag = "search" then m.shown = q
+    m.shown = q
     m.shint.text = ""
     if vids.count() = 0 then m.shint.text = "Ничего не найдено"
-    if r.tag = "searchFallback" then
-        m.recorded = q   ' the fallback has already added this query to VK history
-        if vids.count() = 0 then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут"
-    end if
     if vids.count() > 0 and m.tab = 2 and not m.video.visible and not m.inTabs then
         m.inTabs = false
         paintTabs()
@@ -709,20 +756,22 @@ sub runSearch()
         return
     end if
     if m.searching then
-        if m.task.params.q <> q then m.pendingSearch = q else m.pendingSearch = ""
+        if m.searchQuery <> q then m.pendingSearch = q else m.pendingSearch = ""
         m.shint.text = ""
         setLoading(m.sskel, true)
         return
     end if
     if m.shown = q then return
     m.searching = true
+    m.searchQuery = q
+    m.webRetried = false
     m.srows.content = invalid
     m.shint.text = ""
     setLoading(m.sskel, true)
-    if m.stoken = "" then
-        m.task = call("catalog.getVideoSearch", {q: q, need_blocks: 1}, "searchFallback")
+    if m.webToken = "" or m.webExpires <= CreateObject("roDateTime").AsSeconds() then
+        m.task = fetchWebToken()
     else
-        m.task = call("video.search", {q: q, count: 60, adult: 0, sort: 2}, "search")
+        m.task = searchWeb(q)
     end if
 end sub
 

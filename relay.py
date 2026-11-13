@@ -53,10 +53,10 @@ class FastHTTPS(urllib.request.HTTPSHandler):
 OPENER = urllib.request.build_opener(VKOnlyRedirects, FastHTTPS)
 
 
-def fetch(url, hdr):
+def fetch(url, hdr, data=None):
     for _ in range(5):
         try:
-            return OPENER.open(urllib.request.Request(url, headers=hdr), timeout=30)
+            return OPENER.open(urllib.request.Request(url, data=data, headers=hdr), timeout=30)
         except urllib.error.HTTPError as e:
             return e
         except Exception:
@@ -116,7 +116,17 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET(head=True)
 
-    def do_GET(self, head=False):
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0:
+                raise ValueError
+        except ValueError:
+            self.close_connection = True
+            return self._plain(400, b"invalid content length")
+        self.do_GET(data=self.rfile.read(length))
+
+    def do_GET(self, head=False, data=None):
         t0 = time.time()
         if self.path == "/health":
             return self._plain(200, b"ok")
@@ -126,7 +136,13 @@ class H(http.server.BaseHTTPRequestHandler):
         hdr = {"User-Agent": UA}
         if self.headers.get("Range"):
             hdr["Range"] = self.headers["Range"]
-        up = fetch(url, hdr)
+        if data is not None:
+            hdr["Content-Type"] = self.headers.get("Content-Type", "application/x-www-form-urlencoded")
+            if urllib.parse.urlsplit(url).hostname in ("login.vk.ru", "api.vkvideo.ru"):
+                for k in ("Origin", "Referer"):
+                    if self.headers.get(k):
+                        hdr[k] = self.headers[k]
+        up = fetch(url, hdr, data)
         if up is None:
             return self._plain(502, b"upstream error")
         if "mpegurl" in (up.headers.get("Content-Type") or "").lower():
