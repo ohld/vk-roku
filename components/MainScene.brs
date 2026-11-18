@@ -12,7 +12,7 @@ sub init()
     m.webToken = m.reg.Read("web_token")
     m.webExpires = m.reg.Read("web_expired_at").toInt()
     m.relay = relayDefault()
-    m.sections = ["PUldVA8AR0RzSVNUQUYOCCIYS1oXDUlcdxY", "PUldVA8AR0RzSVNURVsbEyoKGylBRg4IIhhLWhcNSVx3Fg"]
+    m.sections = ["PUldVA8AR0RzSVNUQUYOCCIYS1oXDUlcdxY", "PUldVA8AR0RzSVNURVsbEyoKGylBRg4IIhhLWhcNSVx3Fg", "PUlQVA8GR0R3W0tMF1wCFTIEGw9qQgICIwQaVBkWU0R8WV5PBAJdUnRSRVQAFlFEKxJLWhcASVxyR0tHABZRVzs"]   ' For you, Trends, History ("Show all" of the history block on vkvideo.ru/history; paginates)
     m.rows = m.top.findNode("rows")
     m.status = m.top.findNode("status")
     m.video = m.top.findNode("video")
@@ -32,12 +32,16 @@ sub init()
     m.shint = m.top.findNode("shint")
     m.queryLbl = m.top.findNode("query")
     m.searchTimer = m.top.findNode("searchTimer")
+    m.autoSearchTimer = m.top.findNode("autoSearchTimer")
     m.srows.observeField("rowItemSelected", "onPick")
     m.recent = m.top.findNode("recent")
     m.recent.observeField("itemSelected", "onRecent")
     m.kb.observeField("itemSelected", "onKey")
     m.searchTimer.observeField("fire", "loadSuggestions")
+    m.autoSearchTimer.observeField("fire", "autoSearch")
+    m.searchFocus = false
     m.searching = false
+    m.searchCalm = 0
     m.pendingSearch = ""
     m.q = ""
     m.lang = "ru"
@@ -112,6 +116,7 @@ end sub
 
 ' focus the tab bar (also the safe landing spot after errors / empty results)
 sub toTabs()
+    m.searchFocus = false
     m.inTabs = true
     paintTabs()
     m.top.findNode("tabs").setFocus(true)   ' Scene.setFocus leaves focus on the child
@@ -128,15 +133,24 @@ end sub
 sub openTab(i)
     m.tab = i
     paintTabs()
-    m.searchG.visible = (i = 2)
-    m.rows.visible = (i <> 2)
-    m.status.visible = (i <> 2)
+    m.searchG.visible = (i = 3)
+    m.rows.visible = (i <> 3)
+    m.status.visible = (i <> 3)
     setLoading(m.skel, false)
-    if i = 2 and m.q = "" then loadHistory()
-    if i < 2 then
+    if i = 3 and m.q = "" then loadHistory()
+    if i < 3 then
+        m.autoSearchTimer.control = "stop"
+        m.searchFocus = false
+        if i = 2 and m.historyDirty then
+            refreshTab(i)
+            return
+        end if
         s = m.sec[i]
         if s.root.getChildCount() = 0 then loadMore(i)   ' retry after an error
         showSection(i)
+    else if i = 3 and m.q.trim() <> "" and m.shown <> m.q.trim() and not m.searching then
+        m.autoSearchTimer.control = "stop"
+        m.autoSearchTimer.control = "start"
     end if
 end sub
 
@@ -264,7 +278,7 @@ sub storeResume(p)
     for each entry in m.resumes
         if entry[0] <> key then saved.push(entry)
     end for
-    if p > 0 then saved.push([key, Int(p)])
+    saved.push([key, Int(p)])
     while saved.count() > 100
         saved.shift()
     end while
@@ -273,36 +287,38 @@ sub storeResume(p)
     m.reg.Flush()
 end sub
 
-function resumeAt() as integer
-    key = m.cur.owner_id.toStr() + "_" + m.cur.id.toStr()
+' Where the user stopped: our saved position, else VK's viewed_duration (another device, or a reinstall wiped the registry)
+function seenAt(v) as integer
+    key = v.owner_id.toStr() + "_" + v.id.toStr()
     for each entry in m.resumes
-        if entry[0] = key then
-            p = entry[1]
-            d = m.cur.duration
-            if d = invalid then d = 0
-            if p < 30 or (d > 0 and d - p <= 60) then
-                storeResume(0)
-                return 0
-            end if
-            return p - 5
-        end if
+        if entry[0] = key then return entry[1]
     end for
+    if v.viewed_duration <> invalid then return v.viewed_duration
     return 0
 end function
 
-' Both catalog tabs load in parallel from startup. Each section shows its first page (~4-7 videos) at once,
+function resumeAt() as integer
+    p = seenAt(m.cur)
+    d = m.cur.duration
+    if d = invalid then d = 0
+    if p < 30 or (d > 0 and d - p <= 60) then return 0
+    return p - 5
+end function
+
+' For you and Trends load in parallel from startup. Each section shows its first page (~4-7 videos) at once,
 ' then keeps paging in the background up to 36 videos, and loads further pages when the user nears the end.
 sub resetSections()
-    m.sec = [invalid, invalid]
+    m.sec = [invalid, invalid, invalid]
     loadWatched()
-    for i = 0 to 1
+    for i = 0 to 2
         newSection(i)
     end for
 end sub
 
 sub newSection(i)
+    if i = 2 then m.historyDirty = false
     m.sec[i] = {root: CreateObject("roSGNode", "ContentNode"), seen: {}, n: 0, nf: "", done: false, task: invalid, err: ""}
-    loadMore(i)
+    if i < 2 or m.tab = i then loadMore(i)
 end sub
 
 sub refreshTab(i)
@@ -326,6 +342,16 @@ sub onWatched(d)
             m.watched[v.owner_id.toStr() + "_" + v.id.toStr()] = true
         end for
     end if
+    ' Other grids may already be visible when the watched set arrives.
+    for each root in [m.sec[0].root, m.sec[1].root, m.sec[2].root, m.srows.content]
+        if root <> invalid then
+            for each row in root.getChildren(-1, 0)
+                for each n in row.getChildren(-1, 0)
+                    card(n.v, n)
+                end for
+            end for
+        end if
+    end for
     if m.pend0 <> invalid then
         p = m.pend0
         m.pend0 = invalid
@@ -343,7 +369,7 @@ sub loadMore(i)
 end sub
 
 sub onRowFocus()
-    if m.tab < 2 and m.rows.content <> invalid and m.rows.rowItemFocused[0] >= m.rows.content.getChildCount() - 2 then loadMore(m.tab)
+    if m.tab < 3 and m.rows.content <> invalid and m.rows.rowItemFocused[0] >= m.rows.content.getChildCount() - 2 then loadMore(m.tab)
 end sub
 
 sub onSection(i, d)
@@ -369,7 +395,7 @@ sub onSection(i, d)
         s.nf = ""
         if resp.section <> invalid and resp.section.next_from <> invalid then s.nf = resp.section.next_from
         s.done = (s.nf = "")
-        if s.n < 36 then loadMore(i)
+        if i < 2 and s.n < 36 then loadMore(i)
     end if
     if m.tab = i then showSection(i)
 end sub
@@ -397,7 +423,7 @@ sub showSection(i)
             m.inTabs = false
             paintTabs()
         end if
-        if not m.inTabs then m.rows.setFocus(true)
+        if not m.inTabs and not m.video.visible then m.rows.setFocus(true)
     else if s.task <> invalid then
         m.rows.content = invalid
         m.status.text = ""
@@ -449,6 +475,15 @@ sub onResult(e)
     if not e.getRoSGNode().isSameNode(m.task) then return
     m.searching = false
     setLoading(m.sskel, false)
+    d = r.data
+    if d.error <> invalid then
+        if d.error.error_code = 9 or d.error.error_code = 6 then
+            m.searchCalm = CreateObject("roDateTime").AsSeconds() + 60
+            m.pendingSearch = ""
+            m.shint.text = "ВК ограничил поиск, попробуйте через пару минут"
+            return
+        end if
+    end if
     if m.pendingSearch <> "" then
         m.pendingSearch = ""
         runSearch()
@@ -456,7 +491,6 @@ sub onResult(e)
     end if
     q = m.searchQuery
     if q <> m.q.trim() then return
-    d = r.data
     if d.error <> invalid then
         if r.tag = "search" and d.error.error_code = 5 then
             m.webToken = ""
@@ -472,7 +506,7 @@ sub onResult(e)
                 return
             end if
         end if
-        if d.error.error_code = 9 or d.error.error_code = 6 then m.shint.text = "ВК ограничил поиск, попробуйте через пару минут" else m.shint.text = d.error.error_msg
+        m.shint.text = d.error.error_msg
         return
     end if
     if r.tag = "searchToken" then
@@ -509,11 +543,11 @@ sub onResult(e)
     m.shown = q
     m.shint.text = ""
     if vids.count() = 0 then m.shint.text = "Ничего не найдено"
-    if vids.count() > 0 and m.tab = 2 and not m.video.visible and not m.inTabs then
-        m.inTabs = false
-        paintTabs()
+    if vids.count() > 0 and m.searchFocus and m.tab = 3 and not m.video.visible and not m.inTabs then
         m.srows.setFocus(true)
+        recordQuery()
     end if
+    m.searchFocus = false
 end sub
 
 ' rows of perRow cards; each card node carries its VK video object in field "v"
@@ -526,13 +560,26 @@ function cards(vids, perRow)
     return root
 end function
 
-function card(v)
-    n = CreateObject("roSGNode", "ContentNode")
+function card(v, n = invalid)
+    if n = invalid then
+        n = CreateObject("roSGNode", "ContentNode")
+        n.addFields({v: v, progress: 0.0, watched: false})
+    end if
     n.HDPosterUrl = thumb(v)
     n.title = clean(v.title)
     n.description = meta(v)
     n.ShortDescriptionLine2 = dur(v.duration)
-    n.addFields({v: v})
+    key = v.owner_id.toStr() + "_" + v.id.toStr()
+    p = seenAt(v)
+    progress = 0.0
+    if v.duration <> invalid and v.duration > 0 then progress = p / v.duration
+    if progress < 0 then progress = 0.0
+    if progress > 1 then progress = 1.0
+    n.progress = progress
+    watched = m.watched <> invalid and m.watched.doesExist(key)
+    ' History pages themselves prove a watch, even beyond loadWatched's first page.
+    if m.sec[2].seen.doesExist(key) then watched = true
+    n.watched = watched and p <= 0
     return n
 end function
 
@@ -631,7 +678,7 @@ function clean(t) as string
 end function
 
 ' ---------- search ----------
-' Roku keyboards have no Cyrillic; typing fetches suggestions, full search needs an explicit submit.
+' Roku keyboards have no Cyrillic; suggestions arrive first, full search follows a 2.5 s typing pause.
 sub fillKb()
     ' one layout key cycles RU -> EN -> digits -> RU
     if m.lang = "en" then
@@ -683,18 +730,21 @@ end sub
 
 sub typed()
     setQuery(m.q)
+    m.searchFocus = false
     m.pendingSearch = ""
     m.shown = invalid
     m.sugTask = invalid
     m.srows.content = invalid
     setLoading(m.sskel, false)
-    m.shint.text = "Нажмите «Найти» или → для поиска"
+    m.shint.text = "Поиск через 2,5 с · «Найти» или → — сразу"
     m.searchTimer.control = "stop"
+    m.autoSearchTimer.control = "stop"
     if m.q.trim() = "" then
         runSearch()
         loadSuggestions()
     else
         m.searchTimer.control = "start"
+        m.autoSearchTimer.control = "start"
     end if
 end sub
 
@@ -733,7 +783,10 @@ sub showList(d, history)
     end if
     if history then m.top.findNode("recentHdr").text = "Недавние" else m.top.findNode("recentHdr").text = "Подсказки"
     has = c.getChildCount() > 0
-    if m.recent.hasFocus() and not has then m.kb.setFocus(true)
+    if m.recent.hasFocus() and not has then
+        m.searchFocus = false
+        m.kb.setFocus(true)
+    end if
     m.recent.content = c
     m.recent.visible = has
     m.top.findNode("recentHdr").visible = has
@@ -742,17 +795,24 @@ end sub
 sub onRecent()
     setQuery(m.recent.content.getChild(m.recent.itemSelected).title)
     typed()
+    focusResults()
+end sub
+
+sub autoSearch()
+    if CreateObject("roDateTime").AsSeconds() < m.searchCalm then return
     runSearch()
 end sub
 
 sub runSearch()
+    m.autoSearchTimer.control = "stop"
+    if m.logging or m.tab <> 3 or m.video.visible then return
     m.searchTimer.control = "stop"
     q = m.q.trim()
     if q = "" then   ' erased: back to the empty state
         m.shown = invalid
         m.srows.content = invalid
         setLoading(m.sskel, false)
-        m.shint.text = "Наберите запрос и нажмите «Найти» или →"
+        m.shint.text = "Наберите запрос — поиск через 2,5 с · → к результатам"
         return
     end if
     if m.searching then
@@ -791,10 +851,13 @@ end sub
 
 ' ---------- playback: 1080p, drop to 720p after 2 real rebuffers; never below 720p (user requirement) ----------
 sub onPick(e)
+    m.autoSearchTimer.control = "stop"
+    m.searchFocus = false
     m.list = e.getRoSGNode()
     if m.list.isSameNode(m.srows) then recordQuery()
     sel = m.list.rowItemSelected
-    m.cur = m.list.content.getChild(sel[0]).getChild(sel[1]).v
+    m.picked = m.list.content.getChild(sel[0]).getChild(sel[1])
+    m.cur = m.picked.v
     viewStart()
     play(firstQuality(), resumeAt())
 end sub
@@ -973,6 +1036,13 @@ end sub
 sub closeVideo()
     if m.segStart < 0 and m.resumeReady then storeResume(Int(m.video.position))
     viewEnd()
+    if m.video.position > 0 then   ' the card holds VK's viewed_duration from load time: replace it with where we stopped
+        v = m.picked.v
+        v.viewed_duration = Int(m.video.position)
+        m.picked.v = v
+        card(v, m.picked)
+    end if
+    m.historyDirty = true
     m.resumeReady = false
     m.video.control = "stop"
     m.video.visible = false
@@ -987,7 +1057,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
     if m.logging then return loginKey(key, press)
     if m.video.visible then return playerKey(key, press)
     if not press then return false
-    if m.tab = 2 and (key.left(4) = "Lit_" or key = "backspace") then   ' typing from the Roku mobile app keyboard (incl. phone dictation)
+    if m.tab = 3 and (key.left(4) = "Lit_" or key = "backspace") then   ' typing from the Roku mobile app keyboard (incl. phone dictation)
         if key = "backspace" then m.q = m.q.left(m.q.len() - 1) else m.q = m.q + LCase(key.mid(4))
         typed()
         return true
@@ -997,9 +1067,9 @@ function onKeyEvent(key as string, press as boolean) as boolean
         if key = "back" then return false   ' let Back exit the app from the tab bar
         if key = "left" and m.tab > 0 then
             openTab(m.tab - 1)
-        else if key = "right" and m.tab < 2 then
+        else if key = "right" and m.tab < 3 then
             openTab(m.tab + 1)
-        else if (key = "OK" or key = "down") and m.tab = 2 then
+        else if (key = "OK" or key = "down") and m.tab = 3 then
             focusKb()
         else if key = "OK" then
             refreshTab(m.tab)   ' OK on a tab reloads it from VK
@@ -1024,6 +1094,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     if m.recent.hasFocus() then
         if key = "up" or key = "back" then
+            m.searchFocus = false
             m.kb.setFocus(true)
         else if key = "right" then
             focusResults()
@@ -1032,6 +1103,7 @@ function onKeyEvent(key as string, press as boolean) as boolean
     end if
     if m.srows.hasFocus() then
         if key = "left" or key = "back" then
+            m.searchFocus = false
             m.kb.setFocus(true)
         else if key = "up" then
             toTabs()
@@ -1046,9 +1118,11 @@ function onKeyEvent(key as string, press as boolean) as boolean
 end function
 
 sub focusResults()
+    m.searchFocus = true
     runSearch()
     if m.srows.content <> invalid and m.srows.content.getChildCount() > 0 then
         m.srows.setFocus(true)
         recordQuery()
+        m.searchFocus = false
     end if
 end sub

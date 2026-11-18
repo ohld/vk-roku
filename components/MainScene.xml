@@ -8,6 +8,7 @@
     <LayoutGroup id="tabs" translation="[32,52]" layoutDirection="horiz" itemSpacings="[56]">
       <Label text="Для вас"><Font role="font" uri="font:SystemFontFile" size="30" /></Label>
       <Label text="Тренды"><Font role="font" uri="font:SystemFontFile" size="30" /></Label>
+      <Label text="История"><Font role="font" uri="font:SystemFontFile" size="30" /></Label>
       <Label text="Поиск"><Font role="font" uri="font:SystemFontFile" size="30" /></Label>
     </LayoutGroup>
     <Rectangle id="underline" translation="[32,100]" width="0" height="3" color="0x0077FFFF" />
@@ -45,11 +46,12 @@
         drawFocusFeedback="false" />
       <Group id="sskel" translation="[656,144]" visible="false" />
       <Label id="shint" translation="[656,560]" width="1232" horizAlign="center" color="0x6F7378FF"
-        text="Наберите запрос и нажмите «Найти» или →">
+        text="Наберите запрос — поиск через 2,5 с · → к результатам">
         <Font role="font" uri="font:SystemFontFile" size="26" />
       </Label>
     </Group>
     <Timer id="searchTimer" duration="0.8" />
+    <Timer id="autoSearchTimer" duration="2.5" />
     <!-- loading = skeleton cards breathing between 35% and 100% opacity -->
     <Animation id="pulse" duration="1.6" repeat="true" easeFunction="inOutQuad">
       <FloatFieldInterpolator key="[0, 0.5, 1]" keyValue="[0.35, 1, 0.35]" fieldToInterp="skel.opacity" />

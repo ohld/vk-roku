@@ -12,6 +12,8 @@
     <Group translation="[6,6]">
       <Rectangle width="608" height="342" color="0x19191AFF" />
       <Poster id="poster" width="608" height="342" loadDisplayMode="scaleToZoom" />
+      <Rectangle id="progressTrack" translation="[0,338]" width="608" height="4" color="0xFFFFFF40" visible="false" />
+      <Rectangle id="progressFill" translation="[0,338]" width="0" height="4" color="0x0077FFFF" />
       <Rectangle id="badgeBg" translation="[520,302]" width="76" height="28" color="0x000000B0" />
       <Label id="dur" translation="[520,302]" width="76" height="28" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
         <Font role="font" uri="font:SystemFontFile" size="18" />
@@ -33,14 +35,33 @@
   </children>
   <script type="text/brightscript"><![CDATA[
     sub onContent()
+      if m.content <> invalid then
+        m.content.unobserveFieldScoped("progress")
+        m.content.unobserveFieldScoped("watched")
+      end if
       c = m.top.itemContent
+      m.content = c
       if c = invalid then return
+      c.observeFieldScoped("progress", "onProgress")
+      c.observeFieldScoped("watched", "onProgress")
       m.top.findNode("poster").uri = c.HDPosterUrl
       m.top.findNode("title").text = c.title
-      m.top.findNode("meta").text = c.description
+      onProgress()
       d = c.ShortDescriptionLine2
       m.top.findNode("dur").text = d
       m.top.findNode("badgeBg").visible = d <> ""
+    end sub
+    sub onProgress()
+      c = m.top.itemContent
+      if c = invalid then return
+      m.top.findNode("progressTrack").visible = c.progress > 0
+      m.top.findNode("progressFill").width = Int(608 * c.progress)
+      t = c.description
+      if c.watched then
+        if t <> "" then t = "  ·  " + t
+        t = "Просмотрено" + t
+      end if
+      m.top.findNode("meta").text = t
     end sub
     sub onFocus()
       f = m.top.focusPercent
